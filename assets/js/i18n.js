@@ -279,6 +279,7 @@ App.i18n = {
       customSplit: 'Własny',
       customSplitHint: 'Kliknij gracza, potem drugiego — zamienią się miejscami',
       customBench: 'Dostępni:',
+      scheduleEditConflict: 'Ten gracz gra już w tej rundzie na innym korcie',
       startGame: 'Rozpocznij grę',
       cancelAction: 'Anuluj',
 
@@ -668,6 +669,7 @@ App.i18n = {
       customSplit: 'Custom',
       customSplitHint: 'Tap a player, then another — they swap places',
       customBench: 'Available:',
+      scheduleEditConflict: 'This player is already playing on another court in this round',
       startGame: 'Start game',
       cancelAction: 'Cancel',
 
