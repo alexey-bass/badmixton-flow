@@ -2672,36 +2672,97 @@ App.Shuffle = {
   },
 
   // After a pending game's teams changed, move players between the game and
-  // the round's bench so the stored bench lists stay consistent.
+  // the round's bench so the stored bench lists stay consistent. A player who
+  // is still in any game of the round is never listed as benched.
   _syncRoundBench: function(entry, oldPids) {
     var newPids = entry.teamA.concat(entry.teamB);
     var removed = oldPids.filter(function(pid) { return newPids.indexOf(pid) === -1; });
+    var inRound = Object.create(null);
+    App.state.schedule.forEach(function(e) {
+      if (e.round !== entry.round) return;
+      e.teamA.concat(e.teamB).forEach(function(pid) { inRound[pid] = true; });
+    });
     App.state.schedule.forEach(function(e) {
       if (e.round !== entry.round) return;
       if (!Array.isArray(e.bench)) e.bench = [];
-      e.bench = e.bench.filter(function(pid) { return newPids.indexOf(pid) === -1; });
       removed.forEach(function(pid) { if (e.bench.indexOf(pid) === -1) e.bench.push(pid); });
+      e.bench = e.bench.filter(function(pid) { return !inRound[pid]; });
     });
+  },
+
+  // Players booked more than once in a round, or both playing and benched in
+  // it: [{ round, playerId, games, benched }]. Empty for a valid schedule.
+  // A finished game does not count — its players are free to play again.
+  findRoundConflicts: function() {
+    var rounds = Object.create(null), order = [];
+    App.state.schedule.forEach(function(e) {
+      var r = rounds[e.round];
+      if (!r) { r = rounds[e.round] = { games: Object.create(null), bench: Object.create(null), pids: [] }; order.push(e.round); }
+      if (e.status !== 'finished') {
+        e.teamA.concat(e.teamB).forEach(function(pid) {
+          if (!r.games[pid]) { r.games[pid] = 0; r.pids.push(pid); }
+          r.games[pid]++;
+        });
+      }
+      (e.bench || []).forEach(function(pid) { r.bench[pid] = true; });
+    });
+    var out = [];
+    order.forEach(function(round) {
+      var r = rounds[round];
+      r.pids.forEach(function(pid) {
+        var benched = !!r.bench[pid];
+        if (r.games[pid] > 1 || benched) out.push({ round: round, playerId: pid, games: r.games[pid], benched: benched });
+      });
+    });
+    return out;
+  },
+
+  // Apply edited teams to a pending game while keeping its round valid: a
+  // player brought in from another pending game of the same round trades
+  // places with a player who left this game, so nobody ends up on two courts
+  // at once. Returns false (and changes nothing) when that is not possible.
+  updateGameTeams: function(gameId, teamA, teamB) {
+    var entry = App.state.schedule.find(function(e) { return e.id === gameId; });
+    if (!entry || entry.status !== 'pending') return false;
+    var newPids = teamA.concat(teamB);
+    if (teamA.length === 0 || teamB.length === 0) return false;
+    var dup = newPids.some(function(pid, i) { return newPids.indexOf(pid) !== i; });
+    if (dup) return false;
+
+    var oldPids = entry.teamA.concat(entry.teamB);
+    var incoming = newPids.filter(function(pid) { return oldPids.indexOf(pid) === -1; });
+    var outgoing = oldPids.filter(function(pid) { return newPids.indexOf(pid) === -1; });
+
+    var trades = [];
+    for (var i = 0; i < incoming.length; i++) {
+      var pid = incoming[i];
+      var other = App.state.schedule.find(function(e) {
+        return e !== entry && e.round === entry.round && e.status !== 'finished' &&
+          (e.teamA.indexOf(pid) !== -1 || e.teamB.indexOf(pid) !== -1);
+      });
+      if (!other) continue;
+      if (other.status !== 'pending' || outgoing.length === 0) return false;
+      trades.push({ game: other, inPid: outgoing.shift(), outPid: pid });
+    }
+
+    trades.forEach(function(t) {
+      var team = t.game.teamA.indexOf(t.outPid) !== -1 ? t.game.teamA : t.game.teamB;
+      team[team.indexOf(t.outPid)] = t.inPid;
+    });
+    entry.teamA = teamA.slice();
+    entry.teamB = teamB.slice();
+    this._syncRoundBench(entry, oldPids);
+    App.save();
+    return true;
   },
 
   // Swap a player in a pending game
   swapPlayer: function(gameId, oldPid, newPid) {
     var entry = App.state.schedule.find(function(e) { return e.id === gameId; });
     if (!entry || entry.status !== 'pending') return false;
-
-    var oldPids = entry.teamA.concat(entry.teamB);
-    var idxA = entry.teamA.indexOf(oldPid);
-    var idxB = entry.teamB.indexOf(oldPid);
-    if (idxA !== -1) {
-      entry.teamA[idxA] = newPid;
-    } else if (idxB !== -1) {
-      entry.teamB[idxB] = newPid;
-    } else {
-      return false;
-    }
-    this._syncRoundBench(entry, oldPids);
-    App.save();
-    return true;
+    if (entry.teamA.indexOf(oldPid) === -1 && entry.teamB.indexOf(oldPid) === -1) return false;
+    var swap = function(pid) { return pid === oldPid ? newPid : pid; };
+    return this.updateGameTeams(gameId, entry.teamA.map(swap), entry.teamB.map(swap));
   },
 
   // Remove a pending game
@@ -5489,12 +5550,11 @@ App.UI = {
 
     // Save
     document.getElementById('btnScheduleEditSave').addEventListener('click', function() {
-      var oldPids = entry.teamA.concat(entry.teamB);
-      entry.teamA = splitObj.teamA;
-      entry.teamB = splitObj.teamB;
-      App.Shuffle._syncRoundBench(entry, oldPids);
+      if (!App.Shuffle.updateGameTeams(entry.id, splitObj.teamA, splitObj.teamB)) {
+        App.UI.showToast(App.t('scheduleEditConflict'));
+        return;
+      }
       App.Analytics.track('schedule_edit_saved');
-      App.save();
       App.UI.hideModal();
       App.UI.renderAll();
     });
